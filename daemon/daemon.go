@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Request is the line-delimited JSON sent by the PAM module over the unix socket.
@@ -665,10 +666,14 @@ func randomID(nBytes int) (string, error) {
 
 func sanitizeField(s string, maxLen int) string {
 	s = strings.Map(func(r rune) rune {
+		if r == utf8.RuneError {
+			// Invalid UTF-8 from json.Unmarshal arrives as U+FFFD.
+			return -1
+		}
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
 		}
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
 			return -1
 		}
 		return r

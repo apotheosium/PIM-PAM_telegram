@@ -162,8 +162,9 @@ static size_t json_escape(char *dst, size_t cap, size_t pos, const char *src)
 		} else if (c == '\t') {
 			dst[pos++] = '\\';
 			dst[pos++] = 't';
-		} else if (c < 0x20) {
-			/* drop other control characters */
+		} else if (c < 0x20 || c >= 0x7f) {
+			/* drop control and non-ASCII bytes (PAM fields are ASCII;
+			 * sshd may leave garbage in PAM_RUSER) */
 			continue;
 		} else {
 			dst[pos++] = (char)c;
