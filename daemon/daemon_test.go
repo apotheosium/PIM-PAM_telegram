@@ -690,7 +690,7 @@ func TestEnrichmentKeyNameAndGeo(t *testing.T) {
 	sum := sha256.Sum256(blob)
 	fp := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 	authKeys := filepath.Join(dir, "authorized_keys")
-	if err := os.WriteFile(authKeys, []byte(fmt.Sprintf("ssh-ed25519 %s ilya@laptop\n", base64.StdEncoding.EncodeToString(blob))), 0o600); err != nil {
+	if err := os.WriteFile(authKeys, []byte(fmt.Sprintf("ssh-ed25519 %s user@laptop\n", base64.StdEncoding.EncodeToString(blob))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	authLog := filepath.Join(dir, "auth.log")
@@ -722,7 +722,7 @@ func TestEnrichmentKeyNameAndGeo(t *testing.T) {
 	text := sent[0].Text
 	for _, want := range []string{
 		"IP: 203.0.113.5:4242",
-		"Имя ключа: ilya@laptop",
+		"Имя ключа: user@laptop",
 		"Тип ключа: ED25519",
 		"Отпечаток: " + fp,
 		"Способ входа: publickey",
@@ -759,7 +759,7 @@ func TestEnrichmentKeyNameAndGeo(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, "audit enrichment", func() bool {
 		data, _ := os.ReadFile(cfg.AuditLog)
-		return strings.Contains(string(data), `"key_name":"ilya@laptop"`) &&
+		return strings.Contains(string(data), `"key_name":"user@laptop"`) &&
 			strings.Contains(string(data), `"geo_country":"Россия"`) &&
 			strings.Contains(string(data), `"port":4242`)
 	})
