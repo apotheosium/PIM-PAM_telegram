@@ -33,10 +33,13 @@ test:
 	cd daemon && $(GO) test -race ./...
 	$(CC) $(CFLAGS) -fPIC -shared $(PAM_CFLAGS) -o /tmp/pam_telegram_test.so pam/pam_telegram.c
 	@rm -f /tmp/pam_telegram_test.so
-	@echo "pam module compiles OK"
+	sh -n scripts/install.sh
+	sh -n scripts/pam-telegram-ctl.sh
+	@echo "pam module compiles OK, scripts syntax OK"
 
 install: all
 	install -D -m 0755 daemon/pam-telegram-daemon $(DESTDIR)$(PREFIX)/sbin/pam-telegram-daemon
+	install -D -m 0755 scripts/pam-telegram-ctl.sh $(DESTDIR)$(PREFIX)/sbin/pam-telegram-ctl
 	install -D -m 0755 pam/pam_telegram.so $(DESTDIR)$(PAM_MODULE_DIR)/pam_telegram.so
 	install -D -m 0644 systemd/pam-telegram-daemon.service $(DESTDIR)/etc/systemd/system/pam-telegram-daemon.service
 	install -D -m 0600 config/config.example.json $(DESTDIR)/etc/pam-telegram/config.example.json

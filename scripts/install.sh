@@ -103,4 +103,9 @@ cat <<'EOF'
   4. Логи и аудит:
        journalctl -u pam-telegram-daemon -f
        tail -f /var/log/pam-telegram/audit.log
+  5. Аварийный доступ без Telegram (нужна консоль/root-сессия):
+       sudo pam-telegram-ctl bypass on 15     # разрешить SSH без бота на 15 минут
+       sudo pam-telegram-ctl bypass off       # выключить
+       sudo pam-telegram-ctl status
+       sudo pam-telegram-ctl unpair           # перепривязать новый Telegram-аккаунт
 EOF

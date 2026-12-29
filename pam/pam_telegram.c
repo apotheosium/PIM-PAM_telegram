@@ -17,6 +17,10 @@
  *   fail_open         allow login if the daemon is unreachable/times out
  *                     (an explicit Deny from Telegram still denies)
  *   allow_no_rhost    do not skip requests without PAM_RHOST (local logins)
+ *   bypass_file=PATH  emergency bypass file (default /etc/pam-telegram/bypass);
+ *                     if present (0600 root:root), approval is skipped and a
+ *                     warning is logged
+ *   no_bypass         ignore the bypass file completely
  *   debug             verbose syslog logging
  *
  * Build: see Makefile (-fPIC -shared). Linux only (unix sockets, poll).
@@ -35,12 +39,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
 #define DEFAULT_SOCKET "/run/pam-telegram/daemon.sock"
+#define DEFAULT_BYPASS_FILE "/etc/pam-telegram/bypass"
 #define DEFAULT_TIMEOUT 130
 #define MAX_FIELD 384
 #define PAYLOAD_CAP 4096
@@ -48,10 +54,12 @@
 
 struct options {
 	char socket_path[PATH_MAX];
+	char bypass_file[PATH_MAX];
 	int timeout;
 	char service[128];
 	int fail_open;
 	int require_rhost;
+	int bypass_enabled;
 	int debug;
 };
 
@@ -61,8 +69,10 @@ static void parse_args(int argc, const char **argv, struct options *o)
 
 	memset(o, 0, sizeof(*o));
 	snprintf(o->socket_path, sizeof(o->socket_path), "%s", DEFAULT_SOCKET);
+	snprintf(o->bypass_file, sizeof(o->bypass_file), "%s", DEFAULT_BYPASS_FILE);
 	o->timeout = DEFAULT_TIMEOUT;
 	o->require_rhost = 1;
+	o->bypass_enabled = 1;
 
 	for (i = 0; i < argc; i++) {
 		const char *arg = argv[i];
@@ -73,6 +83,11 @@ static void parse_args(int argc, const char **argv, struct options *o)
 			o->fail_open = 1;
 		} else if (strcmp(arg, "allow_no_rhost") == 0) {
 			o->require_rhost = 0;
+		} else if (strcmp(arg, "no_bypass") == 0) {
+			o->bypass_enabled = 0;
+		} else if (strncmp(arg, "bypass_file=", 12) == 0) {
+			if (arg[12] != '\0')
+				snprintf(o->bypass_file, sizeof(o->bypass_file), "%s", arg + 12);
 		} else if (strncmp(arg, "socket=", 7) == 0) {
 			if (arg[7] != '\0')
 				snprintf(o->socket_path, sizeof(o->socket_path), "%s", arg + 7);
@@ -345,6 +360,37 @@ static void extract_string(const char *json, const char *key, char *out, size_t 
 	out[n] = '\0';
 }
 
+/*
+ * Emergency bypass: the file must be a regular file owned by root and not
+ * writable by group/others. Its presence allows login without Telegram
+ * approval and is loudly logged on every use.
+ */
+static int bypass_active(const char *path)
+{
+	struct stat st;
+
+	if (path == NULL || path[0] == '\0')
+		return 0;
+	if (lstat(path, &st) != 0)
+		return 0;
+	if (!S_ISREG(st.st_mode)) {
+		syslog(LOG_AUTHPRIV | LOG_ERR,
+		       "pam_telegram: bypass path %s is not a regular file, ignored", path);
+		return 0;
+	}
+	if (st.st_uid != 0) {
+		syslog(LOG_AUTHPRIV | LOG_ERR,
+		       "pam_telegram: bypass file %s is not owned by root, ignored", path);
+		return 0;
+	}
+	if ((st.st_mode & 0022) != 0) {
+		syslog(LOG_AUTHPRIV | LOG_ERR,
+		       "pam_telegram: bypass file %s is writable by group/others, ignored", path);
+		return 0;
+	}
+	return 1;
+}
+
 static int do_check(pam_handle_t *pamh, int argc, const char **argv, int is_session)
 {
 	static const char prefix_approved[] = "{\"ok\":true,\"approved\":true";
@@ -385,6 +431,13 @@ static int do_check(pam_handle_t *pamh, int argc, const char **argv, int is_sess
 	    user == NULL || user[0] == '\0') {
 		syslog(LOG_AUTHPRIV | LOG_ERR, "pam_telegram: PAM_USER is not set");
 		return fail_rc;
+	}
+	if (opt.bypass_enabled && bypass_active(opt.bypass_file)) {
+		syslog(LOG_AUTHPRIV | LOG_WARNING,
+		       "pam_telegram: EMERGENCY BYPASS active (%s): user=%s rhost=%s service=%s allowed without Telegram approval",
+		       opt.bypass_file, user, rhost ? rhost : "",
+		       service ? service : "");
+		return PAM_SUCCESS;
 	}
 	if (pam_get_item(pamh, PAM_RUSER, (const void **)&ruser) != PAM_SUCCESS || ruser == NULL)
 		ruser = "";
