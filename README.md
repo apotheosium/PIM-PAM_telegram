@@ -1,5 +1,7 @@
 # PAM Telegram Approval (PIM-PAM_telegram)
 
+Репозиторий: [github.com/apotheosium/PIM-PAM_telegram](https://github.com/apotheosium/PIM-PAM_telegram)
+
 PAM-модуль для SSH: при входе на сервер отправляет запрос в Telegram-бота с
 кнопками «Разрешить» / «Отклонить» и пускает пользователя только после
 подтверждения. В запросе есть IP входящего подключения с портом, имя и
@@ -46,7 +48,8 @@ Telegram: сообщение с inline-кнопками → callback → реш�
 конфиг, добавляет systemd-сервис в автозагрузку и запускает его:
 
 ```sh
-git clone <repo> /opt/PIM-PAM_telegram && cd /opt/PIM-PAM_telegram   # или перейдите в каталог проекта
+git clone https://github.com/apotheosium/PIM-PAM_telegram.git /opt/PIM-PAM_telegram
+cd /opt/PIM-PAM_telegram
 make test                              # проверка сборки и тестов (по желанию)
 sudo ./scripts/install.sh              # токен спросит интерактивно
 # или сразу с токеном:
@@ -128,9 +131,14 @@ cat /var/lib/pam-telegram/state.json         # привязанный польз
 
 ### Обновление и удаление
 
-Обновление: `git pull && sudo ./scripts/install.sh` — `state.json` с
-привязанным пользователем и `config.json` сохраняются, повторная привязка не
-требуется.
+Обновление:
+```sh
+cd /opt/PIM-PAM_telegram && git pull
+sudo ./scripts/install.sh
+```
+
+При обновлении `state.json` с привязанным пользователем и `config.json`
+сохраняются, повторная привязка не требуется.
 
 Удаление (сначала уберите строку `pam_telegram.so` из `/etc/pam.d/sshd`):
 
