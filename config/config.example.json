@@ -1,0 +1,26 @@
+{
+  "bot_token": "123456789:REPLACE_WITH_TOKEN_FROM_BOTFATHER",
+  "chat_id": 0,
+  "allowed_approvers": [],
+  "allow_any_in_chat": false,
+  "exempt_users": [],
+  "socket_path": "/run/pam-telegram/daemon.sock",
+  "state_path": "/var/lib/pam-telegram/state.json",
+  "timeout_sec": 120,
+  "audit_log": "/var/log/pam-telegram/audit.log",
+  "geoip_enabled": true,
+  "geoip_ptr": true,
+  "geoip_url_template": "https://ipwho.is/{ip}?lang=ru",
+  "geoip_timeout_sec": 4,
+  "auth_log_paths": [
+    "/var/log/auth.log",
+    "/var/log/secure"
+  ],
+  "journalctl_fallback": true,
+  "authorized_keys_files": [
+    "~/.ssh/authorized_keys",
+    "~/.ssh/authorized_keys2",
+    "/etc/ssh/authorized_keys/%u"
+  ],
+  "message_template": "🔐 Запрос на вход по SSH\n\nПользователь: {{.User}}\nIP: {{.RHost}}{{if .Port}}:{{.Port}}{{end}}\nИмя ключа: {{.KeyName}}\nТип ключа: {{.KeyType}}\nОтпечаток: {{.KeyFingerprint}}\nСпособ входа: {{.AuthMethod}}\nСервис: {{.Service}}\nTTY: {{.TTY}}\nRUser: {{.RUser}}\nPID: {{.PID}}\nВремя: {{.Time}}\n\n🌍 Информация об IP\nСтрана: {{.GeoCountry}} ({{.GeoCountryCode}})\nРегион: {{.GeoRegion}}\nГород: {{.GeoCity}}\nИндекс: {{.GeoPostal}}\nКонтинент: {{.GeoContinent}}\nКоординаты: {{.GeoCoords}}\nКарта: {{.GeoMapURL}}\nЧасовой пояс: {{.GeoTimezone}}\nПровайдер: {{.GeoISP}}\nОрганизация: {{.GeoOrg}}\nASN: {{.GeoASN}}\nДомен: {{.GeoDomain}}\nPTR: {{.GeoPTR}}"
+}

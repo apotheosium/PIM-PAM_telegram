@@ -1,0 +1,35 @@
+[Unit]
+Description=PAM Telegram Approval Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/pam-telegram-daemon -config /etc/pam-telegram/config.json
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=pam-telegram
+RuntimeDirectoryMode=0750
+LogsDirectory=pam-telegram
+LogsDirectoryMode=0750
+StateDirectory=pam-telegram
+StateDirectoryMode=0750
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

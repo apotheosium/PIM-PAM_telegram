@@ -1,0 +1,13 @@
+# build artifacts
+daemon/pam-telegram-daemon
+pam/pam_telegram.so
+
+# local runtime / test files
+*.log
+*.out
+*.pid
+*.sock
+state.json
+pairing.key
+
+daemon/daemon

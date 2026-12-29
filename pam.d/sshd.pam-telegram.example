@@ -1,0 +1,26 @@
+# Example snippet for /etc/pam.d/sshd (Debian/Ubuntu layout).
+# DO NOT overwrite /etc/pam.d/sshd with this file - merge the marked lines.
+#
+# Recommended: put the module in the "session" stack. The session phase is
+# executed by sshd for every successful login, including publickey auth.
+# Because PAM_RHOST is always set for SSH, local logins (console/su/sudo)
+# are not affected even though sshd's session stack is only used for SSH.
+#
+# Add this line BEFORE "@include common-session" in /etc/pam.d/sshd:
+
+session    required     pam_telegram.so service=sshd socket=/run/pam-telegram/daemon.sock timeout=130
+
+# Optional alternative for password / keyboard-interactive logins: ask for
+# approval during authentication (before the password prompt or after it,
+# depending on stack order). Publickey logins bypass pam_sm_authenticate,
+# so the session line above is still needed if keys are used.
+#
+# auth     required     pam_telegram.so service=sshd socket=/run/pam-telegram/daemon.sock timeout=130
+#
+# Options:
+#   socket=PATH      unix socket of pam-telegram-daemon
+#   timeout=SECONDS  max wait for the decision (must be >= daemon timeout_sec)
+#   service=NAME     only enforce for this PAM service (e.g. sshd)
+#   fail_open        allow login if the daemon is unreachable (explicit Deny still denies)
+#   allow_no_rhost   also ask for logins without PAM_RHOST (e.g. local sessions)
+#   debug            verbose logging to syslog (authpriv)
