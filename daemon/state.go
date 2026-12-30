@@ -28,6 +28,7 @@ type State struct {
 	Approvers     []int64        `json:"approvers,omitempty"`
 	VerifiedUsers []VerifiedUser `json:"verified_users,omitempty"`
 	PairedAt      string         `json:"paired_at,omitempty"`
+	Bypass        *BypassState   `json:"bypass,omitempty"`
 }
 
 func (d *Daemon) pairingKeyFilePath() string {

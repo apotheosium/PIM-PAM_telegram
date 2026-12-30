@@ -103,6 +103,10 @@ type Daemon struct {
 	geoMu    sync.Mutex
 	geoCache map[string]geoCacheEntry
 
+	bypassExpires time.Time
+	bypassIPs     map[string]bool
+	bypassTimer   *time.Timer
+
 	wg sync.WaitGroup
 }
 
@@ -113,12 +117,13 @@ func newDaemon(cfg *Config, logger *log.Logger) (*Daemon, error) {
 		}
 	}
 	d := &Daemon{
-		cfg:      cfg,
-		tg:       newTelegramClient(cfg.BotToken, cfg.APIBase),
-		logger:   logger,
-		pending:  make(map[string]*pendingRequest),
-		exempt:   make(map[string]bool, len(cfg.ExemptUsers)),
-		geoCache: make(map[string]geoCacheEntry),
+		cfg:       cfg,
+		tg:        newTelegramClient(cfg.BotToken, cfg.APIBase),
+		logger:    logger,
+		pending:   make(map[string]*pendingRequest),
+		exempt:    make(map[string]bool, len(cfg.ExemptUsers)),
+		geoCache:  make(map[string]geoCacheEntry),
+		bypassIPs: make(map[string]bool),
 	}
 	for _, u := range cfg.ExemptUsers {
 		d.exempt[u] = true
@@ -127,6 +132,7 @@ func newDaemon(cfg *Config, logger *log.Logger) (*Daemon, error) {
 		return nil, err
 	}
 	d.applyEffectiveLocked()
+	d.loadBypassStateLocked()
 	if err := d.ensurePairingKeyLocked(); err != nil {
 		return nil, err
 	}
@@ -310,6 +316,21 @@ func (d *Daemon) handleConn(ctx context.Context, conn net.Conn) {
 		return
 	}
 
+	// Telegram-enabled bypass: only IPs already approved during the current
+	// bypass window are let in without asking again.
+	if ok, until := d.bypassIPAllowed(req.RHost); ok {
+		approved := true
+		d.audit(auditEntry{
+			Event: "decision", User: req.User, RHost: req.RHost, RUser: req.RUser,
+			TTY: req.TTY, Service: req.Service, PID: req.PID,
+			Approved: &approved, Reason: "bypass_ip",
+		})
+		d.logger.Printf("bot bypass: auto-approved user=%s rhost=%s until %s",
+			req.User, req.RHost, until.UTC().Format(time.RFC3339))
+		writeResponse(conn, Response{OK: true, Approved: true, Reason: "bypass_ip"})
+		return
+	}
+
 	id, err := randomID(8)
 	if err != nil {
 		d.logger.Printf("random: %v", err)
@@ -428,6 +449,11 @@ func (d *Daemon) resolve(id string, dec Decision) bool {
 
 	d.logger.Printf("decision id=%s user=%s rhost=%s approved=%v reason=%s approver=%q",
 		id, p.req.User, p.req.RHost, dec.Approved, dec.Reason, dec.Approver)
+
+	if dec.Approved && dec.Reason == "approved" {
+		// Remember IPs approved during a Telegram bypass window.
+		d.addBypassIP(p.req.RHost, p.req.User, id)
+	}
 
 	p.done <- dec
 
@@ -549,9 +575,29 @@ func (d *Daemon) handleMessage(ctx context.Context, msg *tgMessage) {
 	if msg.Chat.ID != chatID {
 		return
 	}
+	fields := strings.Fields(text)
+	if len(fields) > 0 {
+		base := strings.ToLower(fields[0])
+		if i := strings.IndexByte(base, '@'); i >= 0 {
+			base = base[:i]
+		}
+		if base == "/bypass" {
+			if !d.isApprover(msg.From.ID) {
+				d.logger.Printf("unauthorized /bypass command from user id=%d username=%q", msg.From.ID, msg.From.Username)
+				d.audit(auditEntry{
+					Event: "unauthorized_bypass_command", User: fmt.Sprintf("telegram:%d", msg.From.ID),
+					Reason: "not in allowed_approvers",
+				})
+				d.reply(ctx, msg.Chat.ID, "⛔ У вас нет прав управлять bypass.")
+				return
+			}
+			d.handleBypassCommand(ctx, msg, fields[1:])
+			return
+		}
+	}
 	switch text {
 	case "/start", "/chatid", "/help":
-		reply := fmt.Sprintf("PAM Telegram Approval\nchat_id: %d\n\nКнопки Разрешить/Отклонить приходят в этот чат при SSH-входе.", msg.Chat.ID)
+		reply := fmt.Sprintf("PAM Telegram Approval\nchat_id: %d\n\nКнопки Разрешить/Отклонить приходят в этот чат при SSH-входе.\n\n/bypass — статус bypass\n/bypass 30 — включить bypass на 30 минут\n/bypass off — выключить bypass", msg.Chat.ID)
 		d.reply(ctx, msg.Chat.ID, reply)
 	}
 }

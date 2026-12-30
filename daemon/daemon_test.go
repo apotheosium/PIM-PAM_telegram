@@ -787,3 +787,276 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Errorf("unexpected rendered template: %s", text)
 	}
 }
+
+func countApprovalMessages(fake *fakeTelegram) int {
+	sent, _, _ := fake.snapshot()
+	n := 0
+	for _, m := range sent {
+		if len(m.CallbackData) == 2 {
+			n++
+		}
+	}
+	return n
+}
+
+func latestApprovalMessage(t *testing.T, fake *fakeTelegram) sentMessage {
+	t.Helper()
+	sent, _, _ := fake.snapshot()
+	for i := len(sent) - 1; i >= 0; i-- {
+		if len(sent[i].CallbackData) == 2 {
+			return sent[i]
+		}
+	}
+	t.Fatal("no approval message found")
+	return sentMessage{}
+}
+
+func readStateFile(t *testing.T, path string) State {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return State{}
+	}
+	var st State
+	if err := json.Unmarshal(data, &st); err != nil {
+		return State{}
+	}
+	return st
+}
+
+func TestTelegramBypassOnlyApprovedIPs(t *testing.T) {
+	env := startTestDaemon(t, nil)
+
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass 1")
+	waitFor(t, 3*time.Second, "bypass enabled reply", func() bool {
+		return messageExists(env.fake, "Bypass включён")
+	})
+	st := readStateFile(t, env.cfg.StatePath)
+	if st.Bypass == nil || st.Bypass.ExpiresAt == "" || len(st.Bypass.AllowedIPs) != 0 {
+		t.Fatalf("unexpected bypass state after enable: %+v", st.Bypass)
+	}
+
+	// First IP: still requires normal Telegram approval.
+	reqA := defaultReq()
+	reqA.RHost = "198.51.100.10"
+	connA := sendRequest(t, env.sock, reqA)
+	waitFor(t, 3*time.Second, "approval message for IP A", func() bool {
+		return countApprovalMessages(env.fake) == 1
+	})
+	msgA := latestApprovalMessage(t, env.fake)
+	if !strings.Contains(msgA.Text, "198.51.100.10") {
+		t.Errorf("message for IP A missing IP: %s", msgA.Text)
+	}
+	env.fake.injectCallback(42, "admin", msgA.CallbackData[0])
+	respA := readResponse(t, connA)
+	connA.Close()
+	if !respA.Approved || respA.Reason != "approved" {
+		t.Fatalf("IP A first login: %+v", respA)
+	}
+	waitFor(t, 3*time.Second, "IP A remembered", func() bool {
+		st := readStateFile(t, env.cfg.StatePath)
+		return st.Bypass != nil && len(st.Bypass.AllowedIPs) == 1 && st.Bypass.AllowedIPs[0] == "198.51.100.10"
+	})
+	waitFor(t, 2*time.Second, "audit bypass_ip_added", func() bool {
+		data, _ := os.ReadFile(env.cfg.AuditLog)
+		return strings.Contains(string(data), `"event":"bypass_ip_added"`)
+	})
+
+	// Same IP again: auto-approved without a new Telegram prompt.
+	connA2 := sendRequest(t, env.sock, reqA)
+	respA2 := readResponse(t, connA2)
+	connA2.Close()
+	if !respA2.OK || !respA2.Approved || respA2.Reason != "bypass_ip" {
+		t.Fatalf("IP A second login: %+v", respA2)
+	}
+	if n := countApprovalMessages(env.fake); n != 1 {
+		t.Fatalf("IP A bypass must not send Telegram prompt, approval messages=%d", n)
+	}
+
+	// Different IP must still go through Telegram approval.
+	reqB := defaultReq()
+	reqB.RHost = "198.51.100.11"
+	connB := sendRequest(t, env.sock, reqB)
+	waitFor(t, 3*time.Second, "approval message for IP B", func() bool {
+		return countApprovalMessages(env.fake) == 2
+	})
+	msgB := latestApprovalMessage(t, env.fake)
+	env.fake.injectCallback(42, "admin", msgB.CallbackData[0])
+	respB := readResponse(t, connB)
+	connB.Close()
+	if !respB.Approved {
+		t.Fatalf("IP B approval: %+v", respB)
+	}
+	waitFor(t, 2*time.Second, "both IPs remembered", func() bool {
+		st := readStateFile(t, env.cfg.StatePath)
+		return st.Bypass != nil && len(st.Bypass.AllowedIPs) == 2
+	})
+
+	// Disable bypass: allowlist is cleared and IP A needs Telegram again.
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass off")
+	waitFor(t, 3*time.Second, "bypass disabled reply", func() bool {
+		return messageExists(env.fake, "Bypass выключен")
+	})
+	st = readStateFile(t, env.cfg.StatePath)
+	if st.Bypass != nil {
+		t.Fatalf("bypass state should be cleared after off: %+v", st.Bypass)
+	}
+	connA3 := sendRequest(t, env.sock, reqA)
+	waitFor(t, 3*time.Second, "approval message after off", func() bool {
+		return countApprovalMessages(env.fake) == 3
+	})
+	msgA3 := latestApprovalMessage(t, env.fake)
+	env.fake.injectCallback(42, "admin", msgA3.CallbackData[1])
+	respA3 := readResponse(t, connA3)
+	connA3.Close()
+	if respA3.Approved || respA3.Reason != "denied" {
+		t.Fatalf("after bypass off expected normal approval flow, got %+v", respA3)
+	}
+	data, _ := os.ReadFile(env.cfg.AuditLog)
+	for _, ev := range []string{`"event":"bypass_enabled"`, `"event":"bypass_disabled"`} {
+		if !strings.Contains(string(data), ev) {
+			t.Errorf("audit missing %s", ev)
+		}
+	}
+}
+
+func TestTelegramBypassExpires(t *testing.T) {
+	env := startTestDaemon(t, nil)
+
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass 2s")
+	waitFor(t, 3*time.Second, "bypass enabled reply", func() bool {
+		return messageExists(env.fake, "Bypass включён на 2 с")
+	})
+
+	req := defaultReq()
+	req.RHost = "198.51.100.20"
+	conn := sendRequest(t, env.sock, req)
+	waitFor(t, 3*time.Second, "approval message", func() bool {
+		return countApprovalMessages(env.fake) == 1
+	})
+	msg := latestApprovalMessage(t, env.fake)
+	env.fake.injectCallback(42, "admin", msg.CallbackData[0])
+	resp := readResponse(t, conn)
+	conn.Close()
+	if !resp.Approved {
+		t.Fatalf("expected approved, got %+v", resp)
+	}
+
+	waitFor(t, 5*time.Second, "bypass expiry notification", func() bool {
+		return messageExists(env.fake, "Bypass истёк")
+	})
+	st := readStateFile(t, env.cfg.StatePath)
+	if st.Bypass != nil {
+		t.Fatalf("bypass state should be cleared on expiry: %+v", st.Bypass)
+	}
+
+	// After expiry the same IP needs Telegram approval again.
+	conn2 := sendRequest(t, env.sock, req)
+	waitFor(t, 3*time.Second, "approval message after expiry", func() bool {
+		return countApprovalMessages(env.fake) == 2
+	})
+	msg2 := latestApprovalMessage(t, env.fake)
+	env.fake.injectCallback(42, "admin", msg2.CallbackData[1])
+	resp2 := readResponse(t, conn2)
+	conn2.Close()
+	if resp2.Approved || resp2.Reason != "denied" {
+		t.Fatalf("expected normal flow after expiry, got %+v", resp2)
+	}
+	data, _ := os.ReadFile(env.cfg.AuditLog)
+	if !strings.Contains(string(data), `"event":"bypass_expired"`) {
+		t.Errorf("audit missing bypass_expired")
+	}
+}
+
+func TestTelegramBypassPersistsAcrossRestart(t *testing.T) {
+	fake := newFakeTelegram()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := baseTestConfig(dir)
+
+	cancel, done, d := launchDaemon(t, cfg, srv, fake)
+	fake.injectMessage(-100123, "group", 42, "admin", "/bypass 1h")
+	waitFor(t, 3*time.Second, "bypass enabled reply", func() bool {
+		return messageExists(fake, "Bypass включён на 1 ч")
+	})
+	req := defaultReq()
+	req.RHost = "198.51.100.30"
+	conn := sendRequest(t, cfg.SocketPath, req)
+	waitFor(t, 3*time.Second, "approval message", func() bool {
+		return countApprovalMessages(fake) == 1
+	})
+	msg := latestApprovalMessage(t, fake)
+	fake.injectCallback(42, "admin", msg.CallbackData[0])
+	resp := readResponse(t, conn)
+	conn.Close()
+	if !resp.Approved {
+		t.Fatalf("expected approved, got %+v", resp)
+	}
+	waitFor(t, 2*time.Second, "IP persisted", func() bool {
+		st := readStateFile(t, cfg.StatePath)
+		return st.Bypass != nil && len(st.Bypass.AllowedIPs) == 1
+	})
+	stopDaemon(t, cancel, done, d)
+
+	// Restart: bypass window and allowed IP must survive.
+	cancel2, done2, d2 := launchDaemon(t, cfg, srv, fake)
+	t.Cleanup(func() { stopDaemon(t, cancel2, done2, d2) })
+	approvalsBefore := countApprovalMessages(fake)
+	conn2 := sendRequest(t, cfg.SocketPath, req)
+	resp2 := readResponse(t, conn2)
+	conn2.Close()
+	if !resp2.OK || !resp2.Approved || resp2.Reason != "bypass_ip" {
+		t.Fatalf("expected bypass_ip after restart, got %+v", resp2)
+	}
+	if got := countApprovalMessages(fake); got != approvalsBefore {
+		t.Fatalf("restored bypass should not send Telegram prompt (before=%d after=%d)", approvalsBefore, got)
+	}
+}
+
+func TestTelegramBypassAuthorizationAndValidation(t *testing.T) {
+	env := startTestDaemon(t, nil)
+
+	// Unauthorized user cannot enable bypass.
+	env.fake.injectMessage(-100123, "group", 99, "stranger", "/bypass 30")
+	waitFor(t, 3*time.Second, "unauthorized reply", func() bool {
+		return messageExists(env.fake, "нет прав управлять bypass")
+	})
+	if st := readStateFile(t, env.cfg.StatePath); st.Bypass != nil {
+		t.Fatalf("unauthorized user must not enable bypass: %+v", st.Bypass)
+	}
+	waitFor(t, 2*time.Second, "unauthorized audit", func() bool {
+		data, _ := os.ReadFile(env.cfg.AuditLog)
+		return strings.Contains(string(data), `"event":"unauthorized_bypass_command"`)
+	})
+
+	// Invalid duration is rejected.
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass abc")
+	waitFor(t, 3*time.Second, "invalid duration reply", func() bool {
+		return messageExists(env.fake, "Неверная длительность")
+	})
+	if st := readStateFile(t, env.cfg.StatePath); st.Bypass != nil {
+		t.Fatalf("invalid duration must not enable bypass: %+v", st.Bypass)
+	}
+
+	// Status works when disabled.
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass")
+	waitFor(t, 3*time.Second, "bypass status reply", func() bool {
+		return messageExists(env.fake, "Bypass выключен")
+	})
+
+	// Command with bot mention and hour suffix works.
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass@sshpam_ne_bot 1h")
+	waitFor(t, 3*time.Second, "bypass enabled 1h", func() bool {
+		return messageExists(env.fake, "Bypass включён на 1 ч")
+	})
+	st := readStateFile(t, env.cfg.StatePath)
+	if st.Bypass == nil || st.Bypass.StartedBy != "@admin" {
+		t.Fatalf("unexpected bypass state: %+v", st.Bypass)
+	}
+	// Status shows active bypass.
+	env.fake.injectMessage(-100123, "group", 42, "admin", "/bypass status")
+	waitFor(t, 3*time.Second, "active bypass status reply", func() bool {
+		return messageExists(env.fake, "Bypass активен до")
+	})
+}
