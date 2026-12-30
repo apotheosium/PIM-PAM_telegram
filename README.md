@@ -175,6 +175,11 @@ sudo rm -rf /etc/pam-telegram /var/lib/pam-telegram /var/log/pam-telegram
    приходят в чат, из которого была выполнена привязка (если `chat_id` не
    задан в конфиге явно; явный `chat_id` в конфиге имеет приоритет).
 
+После привязки бот также понимает команды `/start` (справка), `/chatid`,
+`/bypass` (статус временного bypass), `/bypass 30` (включить на 30 минут),
+`/bypass 1h`, `/bypass off` — подробности в разделе
+«Bypass из Telegram».
+
 Дополнительные approver'ы добавляются в `allowed_approvers` конфига (они
 объединяются с пользователями из `state.json`). Чтобы перепривязать основной
 аккаунт, остановите сервис, удалите `/var/lib/pam-telegram/state.json` (или
@@ -392,6 +397,11 @@ bypass запоминаются только те IP, с которых вход
    отклонил), запись с обогащёнными полями пишется в аудит.
 7. Таймаут, отказ, остановка демона или недоступность Telegram — отказ во
    входе (если не включён `fail_open` и это не явный отказ).
+8. Если через бота включён `/bypass`, то вход с IP, который уже был одобрен
+   в текущем окне bypass, получает немедленный ответ `approved` с причиной
+   `bypass_ip` (без сообщения в Telegram). Одобрение нового IP во время
+   окна добавляет его в `state.json` → `bypass.allowed_ips`; по истечении
+   окна список очищается.
 
 Демон обрабатывает несколько одновременных входов, при перезапуске
 отбрасывает старые накопленные Telegram-апдейты, чтобы нажатия кнопок от
@@ -495,7 +505,8 @@ sudo pam-telegram-ctl unpair          # забыть привязанный ак
 systemctl status pam-telegram-daemon
 journalctl -u pam-telegram-daemon -f          # лог демона: ключ привязки, решения, ошибки Telegram
 cat /var/lib/pam-telegram/pairing.key         # ключ привязки, пока не использован
-cat /var/lib/pam-telegram/state.json          # привязанный пользователь/чат
+cat /var/lib/pam-telegram/state.json          # привязанный пользователь/чат, активный bypass и allowed_ips
+journalctl -u pam-telegram-daemon -f | grep -E 'bot bypass|decision'  # решения и авто-одобрения по IP
 journalctl -t sshd -f | grep pam_telegram     # лог PAM-модуля (syslog authpriv)
 sudo tail -f /var/log/pam-telegram/audit.log  # аудит JSONL
 ```
@@ -515,6 +526,11 @@ sudo tail -f /var/log/pam-telegram/audit.log  # аудит JSONL
   `geoip_enabled`.
 - **Кнопки не работают** — ваш user id не привязан и не в `allowed_approvers`
   (в аудите `unauthorized_callback`).
+- **Bypass не пропускает IP** — проверьте `/bypass` в боте: активен ли таймер
+  и есть ли нужный IP в списке одобренных (IP берётся из `PAM_RHOST`, для
+  IPv4/IPv6 это должен быть тот же адрес). Новый IP сначала должен получить
+  «✅ Разрешить» в Telegram, после чего он запоминается до конца окна.
+  Команды bypass доступны только в настроенном чате и от approver'ов.
 - **Заблокировали себе SSH** — зайдите через консоль/другую сессию,
   уберите строку из `/etc/pam.d/sshd` или временно включите `fail_open`.
 
